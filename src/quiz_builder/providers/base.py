@@ -8,6 +8,10 @@ enabling the Factory pattern for provider selection and fallback logic.
 from abc import ABC, abstractmethod
 from typing import Any
 from quiz_builder.models import Quiz
+from quiz_builder.utils.telemetry import get_tracer, add_span_attributes
+
+
+tracer = get_tracer("quiz-builder.providers")
 
 
 class LLMProvider(ABC):
@@ -38,7 +42,7 @@ class LLMProvider(ABC):
         system_prompt: str | None = None,
     ) -> Quiz:
         """
-        Generate a structured quiz using the LLM.
+        Generate a structured quiz using the LLM (synchronous).
         
         This method enforces structured output by using the Quiz Pydantic schema.
         Implementations should use tool calling/function calling to guarantee
@@ -63,7 +67,45 @@ class LLMProvider(ABC):
         pass
     
     @abstractmethod
+    async def agenerate_quiz(
+        self,
+        topic: str,
+        context: str | None = None,
+        system_prompt: str | None = None,
+    ) -> Quiz:
+        """
+        Generate a structured quiz using the LLM (asynchronous).
+        
+        Async version of generate_quiz() for non-blocking LLM calls.
+        Enables concurrent request handling and better API performance.
+        
+        Args:
+            topic: The quiz topic (e.g., "Photosynthesis")
+            context: Optional retrieved context from RAG (Wikipedia summary)
+            system_prompt: Optional system prompt override (defaults to CoT prompt)
+        
+        Returns:
+            Quiz: A validated Quiz object with 5 questions
+        
+        Raises:
+            LLMResponseMalformed: If response doesn't match Quiz schema
+            LLMProviderError: If provider API fails
+        """
+        pass
+    
+    @abstractmethod
     def generate_explanation(
+        self,
+        question: str,
+        correct_answer: str,
+        user_answer: str,
+        context: str | None = None,
+    ) -> str:
+        """Generate explanation (synchronous)."""
+        pass
+    
+    @abstractmethod
+    async def agenerate_explanation(
         self,
         question: str,
         correct_answer: str,

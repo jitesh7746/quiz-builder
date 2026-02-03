@@ -7,18 +7,20 @@ for structured output.
 
 import os
 import json
+import asyncio
 from typing import Any
 import boto3
 from botocore.exceptions import ClientError
 from pydantic import ValidationError as PydanticValidationError
 
-from quiz_builder.providers.base import LLMProvider
+from quiz_builder.providers.base import LLMProvider, tracer
 from quiz_builder.models import (
     Quiz,
     LLMResponseMalformed,
     LLMProviderError,
     BedrockThrottlingError,
 )
+from quiz_builder.utils.telemetry import add_span_attributes
 
 
 class BedrockProvider(LLMProvider):
@@ -112,96 +114,145 @@ class BedrockProvider(LLMProvider):
             BedrockThrottlingError: If request is throttled
             LLMProviderError: If API call fails
         """
-        try:
-            # Build user message
-            user_message = f"Generate a quiz on the topic: {topic}"
-            if context:
-                user_message += f"\n\nContext (factual information):\n{context}"
+        with tracer.start_as_current_span("bedrock.generate_quiz") as span:
+            span.set_attribute("llm.provider", "bedrock")
+            span.set_attribute("llm.model", self.model_id)
+            span.set_attribute("llm.topic", topic)
+            span.set_attribute("llm.has_context", context is not None)
             
-            # Define tool spec from Quiz schema
-            tool_config = {
-                "tools": [{
-                    "toolSpec": {
-                        "name": "generate_quiz",
-                        "description": "Generate a quiz with questions",
-                        "inputSchema": {
-                            "json": Quiz.model_json_schema()
+            try:
+                # Build user message
+                user_message = f"Generate a quiz on the topic: {topic}"
+                if context:
+                    user_message += f"\n\nContext (factual information):\n{context}"
+                
+                span.set_attribute("llm.prompt_length", len(user_message))
+                
+                # Define tool spec from Quiz schema
+                tool_config = {
+                    "tools": [{
+                        "toolSpec": {
+                            "name": "generate_quiz",
+                            "description": "Generate a quiz with questions",
+                            "inputSchema": {
+                                "json": Quiz.model_json_schema()
+                            }
+                        }
+                    }],
+                    "toolChoice": {
+                        "tool": {
+                            "name": "generate_quiz"
                         }
                     }
-                }],
-                "toolChoice": {
-                    "tool": {
-                        "name": "generate_quiz"
+                }
+                
+                # Call Bedrock Converse API
+                response = self.client.converse(
+                    modelId=self.model_id,
+                    messages=[{
+                        "role": "user",
+                        "content": [{"text": user_message}]
+                    }],
+                    system=[{
+                        "text": system_prompt or self._default_system_prompt()
+                    }],
+                    toolConfig=tool_config,
+                    inferenceConfig={
+                        "maxTokens": self.MAX_TOKENS,
+                        "temperature": 0.7,
                     }
-                }
-            }
-            
-            # Call Bedrock Converse API
-            response = self.client.converse(
-                modelId=self.model_id,
-                messages=[{
-                    "role": "user",
-                    "content": [{"text": user_message}]
-                }],
-                system=[{
-                    "text": system_prompt or self._default_system_prompt()
-                }],
-                toolConfig=tool_config,
-                inferenceConfig={
-                    "maxTokens": self.MAX_TOKENS,
-                    "temperature": 0.7,
-                }
-            )
-            
-            # Extract tool use from response
-            if "output" not in response or "message" not in response["output"]:
-                raise LLMResponseMalformed("Bedrock response missing output/message")
-            
-            message = response["output"]["message"]
-            if "content" not in message or len(message["content"]) == 0:
-                raise LLMResponseMalformed("Bedrock response has no content")
-            
-            # Find tool use in content
-            tool_use = None
-            for content_block in message["content"]:
-                if "toolUse" in content_block:
-                    tool_use = content_block["toolUse"]
-                    break
-            
-            if not tool_use or "input" not in tool_use:
-                raise LLMResponseMalformed("Bedrock response has no tool use")
-            
-            # Validate against Quiz schema
-            quiz_data = tool_use["input"]
-            quiz = Quiz.model_validate(quiz_data)
-            
-            return quiz
-            
-        except PydanticValidationError as e:
-            # Quiz schema validation failed
-            error_messages = [f"{err['loc']}: {err['msg']}" for err in e.errors()]
-            raise LLMResponseMalformed(
-                "Bedrock returned invalid quiz structure",
-                validation_errors=error_messages
-            )
-        except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            if error_code in ["ThrottlingException", "TooManyRequestsException"]:
-                raise BedrockThrottlingError(
-                    f"Bedrock throttled request: {e}",
+                )
+                
+                # Track token usage
+                usage = response.get("usage", {})
+                span.set_attribute("llm.input_tokens", usage.get("inputTokens", 0))
+                span.set_attribute("llm.output_tokens", usage.get("outputTokens", 0))
+                span.set_attribute("llm.total_tokens", usage.get("totalTokens", 0))
+                
+                # Extract tool use from response
+                if "output" not in response or "message" not in response["output"]:
+                    span.set_attribute("error", True)
+                    raise LLMResponseMalformed("Bedrock response missing output/message")
+                
+                message = response["output"]["message"]
+                if "content" not in message or len(message["content"]) == 0:
+                    span.set_attribute("error", True)
+                    raise LLMResponseMalformed("Bedrock response has no content")
+                
+                # Find tool use in content
+                tool_use = None
+                for content_block in message["content"]:
+                    if "toolUse" in content_block:
+                        tool_use = content_block["toolUse"]
+                        break
+                
+                if not tool_use or "input" not in tool_use:
+                    span.set_attribute("error", True)
+                    raise LLMResponseMalformed("Bedrock response has no tool use")
+                
+                # Validate against Quiz schema
+                quiz_data = tool_use["input"]
+                quiz = Quiz.model_validate(quiz_data)
+                
+                span.set_attribute("llm.questions_generated", len(quiz.questions))
+                span.set_attribute("success", True)
+                
+                return quiz
+                
+            except PydanticValidationError as e:
+                # Quiz schema validation failed
+                span.set_attribute("error", True)
+                span.set_attribute("error.type", "validation")
+                error_messages = [f"{err['loc']}: {err['msg']}" for err in e.errors()]
+                raise LLMResponseMalformed(
+                    "Bedrock returned invalid quiz structure",
+                    validation_errors=error_messages
+                )
+            except ClientError as e:
+                span.set_attribute("error", True)
+                span.set_attribute("error.type", "api")
+                error_code = e.response.get("Error", {}).get("Code", "")
+                span.set_attribute("error.code", error_code)
+                if error_code in ["ThrottlingException", "TooManyRequestsException"]:
+                    raise BedrockThrottlingError(
+                        f"Bedrock throttled request: {e}",
+                        original_error=e
+                    )
+                raise LLMProviderError(
+                    f"Bedrock API call failed: {e}",
+                    provider="Bedrock",
                     original_error=e
                 )
-            raise LLMProviderError(
-                f"Bedrock API call failed: {e}",
-                provider="Bedrock",
-                original_error=e
-            )
-        except Exception as e:
-            raise LLMProviderError(
-                f"Bedrock API call failed: {e}",
-                provider="Bedrock",
-                original_error=e
-            )
+            except Exception as e:
+                span.set_attribute("error", True)
+                span.set_attribute("error.type", "unknown")
+                raise LLMProviderError(
+                    f"Bedrock API call failed: {e}",
+                    provider="Bedrock",
+                    original_error=e
+                )
+    
+    async def agenerate_quiz(
+        self,
+        topic: str,
+        context: str | None = None,
+        system_prompt: str | None = None,
+    ) -> Quiz:
+        """
+        Async version of generate_quiz using asyncio.to_thread.
+        
+        Runs sync boto3 call in thread pool to avoid blocking event loop.
+        For true async, would need aioboto3, but this is sufficient for most cases.
+        """
+        # Run synchronous method in thread pool
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            self.generate_quiz,
+            topic,
+            context,
+            system_prompt
+        )
     
     def generate_explanation(
         self,
@@ -284,6 +335,28 @@ class BedrockProvider(LLMProvider):
                 provider="Bedrock",
                 original_error=e
             )
+    
+    async def agenerate_explanation(
+        self,
+        question: str,
+        correct_answer: str,
+        user_answer: str,
+        context: str | None = None,
+    ) -> str:
+        """
+        Async version of generate_explanation.
+        
+        Runs sync boto3 call in thread pool to avoid blocking event loop.
+        """
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            self.generate_explanation,
+            question,
+            correct_answer,
+            user_answer,
+            context
+        )
     
     def _default_system_prompt(self) -> str:
         """Default Chain-of-Thought system prompt."""

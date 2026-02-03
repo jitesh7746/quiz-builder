@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import AsyncGenerator
 
+import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,6 +19,17 @@ from fastapi.responses import JSONResponse
 from quiz_builder.database import init_db, get_session
 from quiz_builder.models import QuizHistory
 from quiz_builder.providers import get_provider_info
+from quiz_builder.utils.logging_config import configure_logging
+from quiz_builder.utils.telemetry import configure_telemetry, instrument_fastapi
+from quiz_builder.api.middleware import RequestIDMiddleware
+
+
+# Configure structured logging
+configure_logging(log_level="INFO", json_output=False)
+logger = structlog.get_logger(__name__)
+
+# Configure OpenTelemetry tracing
+configure_telemetry(service_name="quiz-builder", service_version="1.0.0")
 
 
 # Lifespan context manager for startup/shutdown
@@ -30,14 +42,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     """
     # Startup
     init_db()
-    print("✓ Database initialized")
+    logger.info("database_initialized")
+    
+    # Initialize OpenTelemetry instrumentation
+    instrument_fastapi(app)
+    logger.info("telemetry_instrumented", components=["fastapi", "httpx"])
+    
     provider_info = get_provider_info()
-    print(f"✓ LLM Provider: {provider_info['provider']} ({provider_info['status']})")
+    logger.info(
+        "llm_provider_ready",
+        provider=provider_info['provider'],
+        status=provider_info['status'],
+        model=provider_info.get('model', 'N/A')
+    )
     
     yield
     
     # Shutdown
-    print("Shutting down...")
+    logger.info("application_shutdown")
 
 
 # Create FastAPI app
@@ -47,6 +69,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+# Add request ID middleware (MUST be first for proper context)
+app.add_middleware(RequestIDMiddleware)
 
 # CORS middleware
 app.add_middleware(
@@ -58,56 +83,21 @@ app.add_middleware(
 )
 
 
-# Request ID middleware for observability
-@app.middleware("http")
-async def add_request_id(request: Request, call_next):
-    """Add unique request ID for tracing."""
-    request_id = str(uuid.uuid4())
-    request.state.request_id = request_id
-    request.state.start_time = time.time()
-    
-    response = await call_next(request)
-    
-    # Add headers for observability
-    response.headers["X-Request-ID"] = request_id
-    elapsed = time.time() - request.state.start_time
-    response.headers["X-Response-Time"] = f"{elapsed:.3f}s"
-    
-    return response
-
-
-# Logging middleware for LLM I/O observability
-@app.middleware("http")
-async def log_llm_operations(request: Request, call_next):
-    """
-    Log LLM operations for observability.
-    
-    This middleware captures:
-    - Request ID
-    - Provider used
-    - Operation type (generate/evaluate)
-    - Latency
-    - Token usage (if available)
-    """
-    response = await call_next(request)
-    
-    # Log is populated by route handlers via request.state
-    if hasattr(request.state, "llm_log"):
-        log = request.state.llm_log
-        print(f"[LLM] {log}")
-    
-    return response
-
-
 # Error handlers
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     """Handle HTTP exceptions with consistent format."""
+    logger.warning(
+        "http_exception",
+        status_code=exc.status_code,
+        detail=exc.detail,
+        path=request.url.path,
+    )
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "error": exc.detail,
-            "request_id": getattr(request.state, "request_id", None),
+            "request_id": request.headers.get("X-Request-ID", "unknown"),
         },
     )
 
@@ -115,12 +105,18 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
     """Handle unexpected exceptions."""
+    logger.error(
+        "unhandled_exception",
+        error=str(exc),
+        path=request.url.path,
+        exc_info=True,
+    )
     return JSONResponse(
         status_code=500,
         content={
             "error": "Internal server error",
             "detail": str(exc),
-            "request_id": getattr(request.state, "request_id", None),
+            "request_id": request.headers.get("X-Request-ID", "unknown"),
         },
     )
 

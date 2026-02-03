@@ -7,6 +7,7 @@ This service orchestrates quiz generation by:
 3. Validating output with self-correction retry loop
 """
 
+import asyncio
 from typing import Optional
 from pydantic import ValidationError as PydanticValidationError
 
@@ -149,6 +150,112 @@ class QuizGenerator:
                 
                 # Generate quiz
                 quiz = self.provider.generate_quiz(
+                    topic=topic,
+                    context=context,
+                    system_prompt=system_prompt,
+                )
+                
+                # Success!
+                return quiz
+                
+            except PydanticValidationError as e:
+                # Extract errors for retry
+                last_errors = extract_validation_errors(e)
+                
+                if attempt < self.max_retries:
+                    # Will retry with error feedback
+                    continue
+                else:
+                    # Last attempt failed
+                    raise ValidationError(
+                        f"Quiz generation failed after {self.max_retries} attempts",
+                        attempts=self.max_retries,
+                        last_error="; ".join(last_errors)
+                    )
+            
+            except LLMResponseMalformed as e:
+                # LLM returned malformed response
+                last_errors = e.validation_errors if e.validation_errors else [str(e)]
+                
+                if attempt < self.max_retries:
+                    continue
+                else:
+                    raise ValidationError(
+                        f"Quiz generation failed after {self.max_retries} attempts",
+                        attempts=self.max_retries,
+                        last_error=str(e)
+                    )
+        
+        # Should never reach here
+        raise ValidationError(
+            "Quiz generation failed",
+            attempts=self.max_retries,
+            last_error="; ".join(last_errors) if last_errors else "Unknown error"
+        )
+    
+    async def agenerate(self, topic: str, use_rag: bool = True) -> Quiz:
+        """
+        Async version of generate() for non-blocking quiz generation.
+        
+        This enables concurrent request handling and better API performance.
+        Uses asyncio.to_thread for Wikipedia retrieval and async LLM calls.
+        
+        Args:
+            topic: Quiz topic (e.g., "Photosynthesis", "Neural Networks")
+            use_rag: Whether to retrieve Wikipedia context (default: True)
+        
+        Returns:
+            Quiz: Validated quiz with 5 questions
+        
+        Raises:
+            ValidationError: If generation fails after max retries
+            LLMProviderError: If LLM API fails
+        
+        Example:
+            >>> generator = QuizGenerator()
+            >>> quiz = await generator.agenerate("Machine Learning")
+            >>> print(f"Generated {len(quiz.questions)} questions")
+        """
+        # Step 1: Retrieve context (RAG) - run in thread pool
+        context = None
+        if use_rag:
+            loop = asyncio.get_event_loop()
+            context = await loop.run_in_executor(
+                None,
+                self.knowledge_bank.retrieve,
+                topic
+            )
+        
+        # Step 2: Build prompts
+        system_prompt, user_prompt = build_quiz_generation_prompt(topic, context)
+        
+        # Step 3-6: Generate with self-correction (async)
+        return await self._agenerate_with_retry(topic, context, system_prompt, user_prompt)
+    
+    async def _agenerate_with_retry(
+        self,
+        topic: str,
+        context: Optional[str],
+        system_prompt: str,
+        user_prompt: str,
+    ) -> Quiz:
+        """
+        Async version of _generate_with_retry.
+        
+        Uses async LLM calls to avoid blocking the event loop.
+        """
+        last_errors: list[str] = []
+        
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                # Add retry feedback to prompt if this is a retry
+                current_user_prompt = user_prompt
+                if attempt > 1 and last_errors:
+                    retry_feedback = build_retry_prompt(last_errors)
+                    current_user_prompt = f"{user_prompt}\n\n{retry_feedback}"
+                
+                # Generate quiz (async)
+                quiz = await self.provider.agenerate_quiz(
                     topic=topic,
                     context=context,
                     system_prompt=system_prompt,

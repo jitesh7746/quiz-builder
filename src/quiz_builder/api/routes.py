@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from typing import List
 
+import structlog
 from fastapi import APIRouter, HTTPException, Request, Query
 from sqlmodel import select
 
@@ -24,6 +25,7 @@ from quiz_builder.database import get_session
 from quiz_builder.models import QuizHistory, Quiz, UserAnswer
 
 
+logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["quiz"])
 
 
@@ -53,10 +55,12 @@ async def generate_quiz(
     """
     start_time = time.time()
     
+    logger.info("quiz_generation_requested", topic=quiz_request.topic, use_rag=quiz_request.use_rag)
+    
     try:
-        # Generate quiz
+        # Generate quiz (async)
         generator = QuizGenerator()
-        quiz = generator.generate(
+        quiz = await generator.agenerate(
             topic=quiz_request.topic,
             use_rag=quiz_request.use_rag
         )
@@ -79,14 +83,14 @@ async def generate_quiz(
         
         # Log for observability
         elapsed = time.time() - start_time
-        request.state.llm_log = {
-            "operation": "generate",
-            "provider": provider_used,
-            "topic": quiz_request.topic,
-            "use_rag": quiz_request.use_rag,
-            "elapsed": f"{elapsed:.2f}s",
-            "request_id": request.state.request_id,
-        }
+        logger.info(
+            "quiz_generation_success",
+            quiz_id=quiz_id,
+            topic=quiz_request.topic,
+            provider=provider_used,
+            use_rag=quiz_request.use_rag,
+            duration_ms=int(elapsed * 1000),
+        )
         
         return GenerateQuizResponse(
             quiz_id=quiz_id,
@@ -96,6 +100,14 @@ async def generate_quiz(
         )
     
     except Exception as e:
+        elapsed = time.time() - start_time
+        logger.error(
+            "quiz_generation_failed",
+            topic=quiz_request.topic,
+            error=str(e),
+            duration_ms=int(elapsed * 1000),
+            exc_info=True,
+        )
         raise HTTPException(
             status_code=500,
             detail=f"Failed to generate quiz: {str(e)}"
@@ -128,11 +140,14 @@ async def submit_quiz(
     """
     start_time = time.time()
     
+    logger.info("quiz_evaluation_requested", quiz_id=submission.quiz_id, answer_count=len(submission.answers))
+    
     try:
         # Retrieve quiz from database
         with get_session() as session:
             quiz_history = session.get(QuizHistory, submission.quiz_id)
             if not quiz_history:
+                logger.warning("quiz_not_found", quiz_id=submission.quiz_id)
                 raise HTTPException(
                     status_code=404,
                     detail=f"Quiz {submission.quiz_id} not found"
@@ -158,19 +173,28 @@ async def submit_quiz(
         
         # Log for observability
         elapsed = time.time() - start_time
-        request.state.llm_log = {
-            "operation": "evaluate",
-            "quiz_id": submission.quiz_id,
-            "score": f"{result.score}/{result.total}",
-            "elapsed": f"{elapsed:.2f}s",
-            "request_id": request.state.request_id,
-        }
+        logger.info(
+            "quiz_evaluation_success",
+            quiz_id=submission.quiz_id,
+            score=result.score,
+            total=result.total,
+            accuracy=f"{(result.score/result.total)*100:.1f}%",
+            duration_ms=int(elapsed * 1000),
+        )
         
         return SubmitQuizResponse(result=result)
     
     except HTTPException:
         raise
     except Exception as e:
+        elapsed = time.time() - start_time
+        logger.error(
+            "quiz_evaluation_failed",
+            quiz_id=submission.quiz_id,
+            error=str(e),
+            duration_ms=int(elapsed * 1000),
+            exc_info=True,
+        )
         raise HTTPException(
             status_code=500,
             detail=f"Failed to evaluate quiz: {str(e)}"
@@ -194,6 +218,8 @@ async def list_quiz_history(
     Returns:
         ListQuizzesResponse: List of quiz history items
     """
+    logger.info("quiz_history_requested", limit=limit, offset=offset)
+    
     try:
         with get_session() as session:
             # Get total count
@@ -208,6 +234,8 @@ async def list_quiz_history(
                 .limit(limit)
             )
             quizzes = session.exec(statement).all()
+            
+            logger.info("quiz_history_success", total=total, returned=len(quizzes), offset=offset)
             
             # Convert to response schema
             items = [
@@ -227,6 +255,7 @@ async def list_quiz_history(
             return ListQuizzesResponse(quizzes=items, total=total)
     
     except Exception as e:
+        logger.error("quiz_history_failed", error=str(e), exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to retrieve history: {str(e)}"
@@ -247,16 +276,21 @@ async def get_quiz(quiz_id: int):
     Raises:
         HTTPException: If quiz not found
     """
+    logger.info("get_quiz_requested", quiz_id=quiz_id)
+    
     try:
         with get_session() as session:
             quiz_history = session.get(QuizHistory, quiz_id)
             if not quiz_history:
+                logger.warning("get_quiz_not_found", quiz_id=quiz_id)
                 raise HTTPException(
                     status_code=404,
                     detail=f"Quiz {quiz_id} not found"
                 )
             
             quiz = Quiz.model_validate_json(quiz_history.quiz_data)
+            
+            logger.info("get_quiz_success", quiz_id=quiz_id, topic=quiz_history.topic)
             
             return {
                 "id": quiz_history.id,
@@ -273,6 +307,7 @@ async def get_quiz(quiz_id: int):
     except HTTPException:
         raise
     except Exception as e:
+        logger.error("get_quiz_failed", quiz_id=quiz_id, error=str(e), exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to retrieve quiz: {str(e)}"

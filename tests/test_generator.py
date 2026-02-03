@@ -45,6 +45,7 @@ class TestQuizGenerator:
                             {"label": "D", "text": "Option D"},
                         ],
                         "correct_answer": "A",
+                        "explanation": f"This is the explanation for question {i+1}."
                     }
                     for i in range(5)
                 ]

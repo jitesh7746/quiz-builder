@@ -21,10 +21,13 @@ class TestProviderFactory:
     def test_get_provider_with_anthropic_key(self):
         """Should return AnthropicProvider when ANTHROPIC_API_KEY is set."""
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
-            with patch("quiz_builder.providers.anthropic_provider.Anthropic"):
-                provider = get_llm_provider()
-                assert isinstance(provider, AnthropicProvider)
-                assert provider.provider_name == "Anthropic"
+            with patch("quiz_builder.providers.anthropic_provider.Anthropic") as mock_anthropic:
+                with patch("quiz_builder.providers.anthropic_provider.instructor.from_anthropic") as mock_instructor:
+                    # Mock instructor to return a fake client
+                    mock_instructor.return_value = MagicMock()
+                    provider = get_llm_provider()
+                    assert isinstance(provider, AnthropicProvider)
+                    assert provider.provider_name == "Anthropic"
     
     def test_get_provider_fallback_to_bedrock(self):
         """Should fallback to Bedrock when Anthropic key is missing."""
@@ -61,10 +64,13 @@ class TestAnthropicProvider:
     
     def test_provider_initialization(self):
         """Should initialize with API key."""
-        with patch("quiz_builder.providers.anthropic_provider.Anthropic"):
-            provider = AnthropicProvider(api_key="test-key")
-            assert provider.provider_name == "Anthropic"
-            assert provider.model == "claude-3-5-sonnet-20241022"
+        with patch("quiz_builder.providers.anthropic_provider.Anthropic") as mock_anthropic:
+            with patch("quiz_builder.providers.anthropic_provider.instructor.from_anthropic") as mock_instructor:
+                # Mock instructor to return a fake client
+                mock_instructor.return_value = MagicMock()
+                provider = AnthropicProvider(api_key="test-key")
+                assert provider.provider_name == "Anthropic"
+                assert provider.model == "claude-3-5-sonnet-20241022"
     
     def test_provider_initialization_missing_key(self):
         """Should raise error when API key is missing."""

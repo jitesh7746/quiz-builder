@@ -6,6 +6,7 @@ Leverages the `instructor` library to auto-bind Pydantic models.
 """
 
 import os
+import asyncio
 from typing import Any
 import instructor
 from anthropic import Anthropic
@@ -181,6 +182,65 @@ class AnthropicProvider(LLMProvider):
                 provider="Anthropic",
                 original_error=e
             )
+    
+    async def agenerate_quiz(
+        self,
+        topic: str,
+        context: str | None = None,
+        system_prompt: str | None = None,
+    ) -> Quiz:
+        """
+        Async version of generate_quiz.
+        
+        Runs synchronous Anthropic API call in thread pool to avoid blocking.
+        
+        Args:
+            topic: Quiz topic
+            context: RAG context (Wikipedia summary)
+            system_prompt: System prompt (with CoT instructions)
+        
+        Returns:
+            Quiz: Validated quiz object
+        """
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            self.generate_quiz,
+            topic,
+            context,
+            system_prompt
+        )
+    
+    async def agenerate_explanation(
+        self,
+        question: str,
+        correct_answer: str,
+        user_answer: str,
+        context: str | None = None,
+    ) -> str:
+        """
+        Async version of generate_explanation.
+        
+        Runs synchronous Anthropic API call in thread pool.
+        
+        Args:
+            question: Question text
+            correct_answer: Correct option text
+            user_answer: User's selected option text
+            context: Optional topic context
+        
+        Returns:
+            str: Explanation (2-3 sentences)
+        """
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            self.generate_explanation,
+            question,
+            correct_answer,
+            user_answer,
+            context
+        )
     
     def _default_system_prompt(self) -> str:
         """Default Chain-of-Thought system prompt."""

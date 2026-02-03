@@ -5,15 +5,15 @@ This module implements the individual nodes that make up the quiz
 generation pipeline: research, generation, and validation.
 """
 
-import logging
+import structlog
 from typing import Optional
 from quiz_builder.graph.state import QuizState
 from quiz_builder.services.knowledge_bank import KnowledgeBank
 from quiz_builder.models import Quiz
 from quiz_builder.providers.factory import get_llm_provider
-from quiz_builder.utils.prompts import build_generation_prompt
+from quiz_builder.utils.prompts import build_quiz_generation_prompt
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def research_node(state: QuizState) -> QuizState:
@@ -42,7 +42,7 @@ def research_node(state: QuizState) -> QuizState:
     node_log = state.get("node_log", [])
     
     # Log node execution for observability
-    logger.info(f"[research_node] Fetching Wikipedia context for: {topic}")
+    logger.info("research_node_started", topic=topic)
     print(f"🔍 [RESEARCH NODE] Fetching context for '{topic}'...")
     
     # Fetch Wikipedia summary (5 sentences for quiz context)
@@ -50,10 +50,10 @@ def research_node(state: QuizState) -> QuizState:
     context = knowledge_bank.retrieve(topic, sentences=5)
     
     if context:
-        logger.info(f"[research_node] Retrieved {len(context)} chars of context")
+        logger.info("research_node_success", topic=topic, context_length=len(context))
         print(f"✓ [RESEARCH NODE] Retrieved context ({len(context)} chars)")
     else:
-        logger.warning(f"[research_node] No Wikipedia context found for: {topic}")
+        logger.warning("research_node_no_context", topic=topic)
         print(f"⚠ [RESEARCH NODE] No Wikipedia context found, proceeding without RAG")
         context = None
     
@@ -99,14 +99,13 @@ def generator_node(state: QuizState) -> QuizState:
     node_log = state.get("node_log", [])
     
     # Log node execution
-    logger.info(f"[generator_node] Generating quiz (iteration {iterations})")
+    logger.info("generator_node_started", topic=topic, iteration=iterations, has_context=context is not None)
     print(f"🤖 [GENERATOR NODE] Generating quiz for '{topic}' (iteration {iterations})...")
     
     # Build prompt with Chain-of-Thought instructions
-    prompt = build_generation_prompt(
+    prompt = build_quiz_generation_prompt(
         topic=topic,
         context=context,
-        error_feedback="\n".join(errors) if errors else None
     )
     
     # Get LLM provider and generate quiz with structured output
@@ -117,10 +116,10 @@ def generator_node(state: QuizState) -> QuizState:
         quiz = provider.generate_quiz(
             topic=topic,
             context=context,
-            error_feedback="\n".join(errors) if errors else None
+
         )
         
-        logger.info(f"[generator_node] Successfully generated quiz with {len(quiz.questions)} questions")
+        logger.info("generator_node_success", topic=topic, question_count=len(quiz.questions), iteration=iterations)
         print(f"✓ [GENERATOR NODE] Generated quiz with {len(quiz.questions)} questions")
         
         # Update state
@@ -128,7 +127,7 @@ def generator_node(state: QuizState) -> QuizState:
         state["errors"] = []  # Clear errors on successful generation
         
     except Exception as e:
-        logger.error(f"[generator_node] Failed to generate quiz: {e}")
+        logger.error("generator_node_failed", topic=topic, error=str(e), iteration=iterations, exc_info=True)
         print(f"✗ [GENERATOR NODE] Error: {e}")
         
         # Store error for potential retry
@@ -169,7 +168,7 @@ def validator_node(state: QuizState) -> QuizState:
     node_log = state.get("node_log", [])
     
     # Log node execution
-    logger.info("[validator_node] Validating quiz structure and content")
+    logger.info("validator_node_started", has_quiz=quiz is not None)
     print("🔎 [VALIDATOR NODE] Validating quiz...")
     
     errors = []
@@ -177,7 +176,7 @@ def validator_node(state: QuizState) -> QuizState:
     # Check if quiz exists
     if quiz is None:
         errors.append("Quiz generation failed - no quiz object returned")
-        logger.error("[validator_node] No quiz object to validate")
+        logger.error("validator_node_no_quiz")
         print("✗ [VALIDATOR NODE] No quiz generated")
     else:
         # Validate question count
@@ -208,12 +207,12 @@ def validator_node(state: QuizState) -> QuizState:
         
         # Log validation results
         if errors:
-            logger.warning(f"[validator_node] Validation failed with {len(errors)} errors")
+            logger.warning("validator_node_failed", error_count=len(errors), errors=errors)
             print(f"✗ [VALIDATOR NODE] Found {len(errors)} validation errors")
             for error in errors:
                 print(f"  - {error}")
         else:
-            logger.info("[validator_node] Quiz passed all validation checks")
+            logger.info("validator_node_success")
             print("✓ [VALIDATOR NODE] Quiz is valid!")
     
     # Update state
@@ -251,15 +250,15 @@ def should_retry(state: QuizState) -> str:
     iterations = state.get("iterations", 0)
     
     if errors and iterations < 3:
-        logger.info(f"[should_retry] Retrying generation (iteration {iterations + 1}/3)")
+        logger.info("should_retry_retrying", iteration=iterations + 1, max_retries=3, error_count=len(errors))
         print(f"🔄 [RETRY] Attempting retry {iterations + 1}/3...")
         state["iterations"] = iterations + 1
         return "generator"
     else:
         if errors and iterations >= 3:
-            logger.warning(f"[should_retry] Max retries reached with {len(errors)} errors")
+            logger.warning("should_retry_max_attempts", iterations=iterations, error_count=len(errors))
             print(f"⚠ [RETRY] Max retries (3) reached, stopping with errors")
         else:
-            logger.info("[should_retry] Quiz valid, ending workflow")
+            logger.info("should_retry_validation_passed")
             print("✓ [WORKFLOW] Quiz generation complete!")
         return "end"
