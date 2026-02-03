@@ -9,4 +9,4 @@ A production-grade quiz generation system using:
 """
 
 __version__ = "0.1.0"
-__author__ = "Staff AI Engineer"
+__author__ = "Jitesh Mehta"

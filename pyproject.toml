@@ -7,7 +7,7 @@ name = "quiz-builder"
 version = "0.1.0"
 description = "AI-Powered Knowledge Quiz Builder with RAG and Dual-Provider Support"
 authors = [
-    {name = "Staff AI Engineer", email = "engineer@example.com"}
+    {name = "Jitesh Mehta", email = "engineer@example.com"}
 ]
 readme = "README.md"
 requires-python = ">=3.11"
