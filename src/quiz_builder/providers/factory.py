@@ -90,7 +90,8 @@ def get_provider_info() -> dict[str, str]:
         return {
             "provider": "Anthropic",
             "status": "available",
-            "model": AnthropicProvider.MODEL,
+            # Respect ANTHROPIC_MODEL env override if set, otherwise show default
+            "model": os.getenv("ANTHROPIC_MODEL", AnthropicProvider.MODEL),
             "details": "Using Anthropic direct API"
         }
     

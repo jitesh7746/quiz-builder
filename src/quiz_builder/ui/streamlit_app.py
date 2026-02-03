@@ -4,6 +4,9 @@ Streamlit UI for Quiz Builder.
 Multi-page application for generating quizzes, viewing history,
 and analyzing performance.
 """
+from dotenv import load_dotenv
+from pathlib import Path
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[3] / ".env")
 
 import streamlit as st
 from pathlib import Path

@@ -55,7 +55,8 @@ class AnthropicProvider(LLMProvider):
         try:
             # Wrap Anthropic client with instructor for structured output
             self.client = instructor.from_anthropic(Anthropic(api_key=api_key))
-            self.model = self.MODEL
+            # Allow overriding the Anthropic model via env var for compatibility
+            self.model = os.getenv("ANTHROPIC_MODEL", self.MODEL)
         except Exception as e:
             raise LLMProviderError(
                 f"Failed to initialize Anthropic client: {e}",
