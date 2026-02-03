@@ -17,7 +17,6 @@ This project implements an **MVP quiz builder** that automatically generates edu
 
 ### Core Requirements (MVP)
 - ✅ **Web Interface**: Streamlit UI for interactive quiz taking
-- ✅ **CLI Interface**: Command-line quiz generation and taking
 - ✅ **REST API**: FastAPI endpoints for programmatic access
 - ✅ **AI Generation**: 5 multiple-choice questions per quiz (4 options each)
 - ✅ **User Interaction**: Answer selection and submission
@@ -40,15 +39,16 @@ This project implements an **MVP quiz builder** that automatically generates edu
 ### High-Level Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     User Interfaces                         │
-│  ┌────────────────┐              ┌────────────────────────┐ │
-│  │  CLI (Typer)   │              │  REST API (FastAPI)    │ │
-│  └────────┬───────┘              └──────────┬─────────────┘ │
-└───────────┼─────────────────────────────────┼───────────────┘
-            │                                  │
-            └──────────┬───────────────────────┘
-                       │
+┌─────────────────────────────────────────────────────────────────────┐
+│                        User Interfaces                              │
+│  ┌──────────────┐                          ┌────────────────────┐  │
+│  │ Streamlit UI │                          │  REST API (FastAPI)│  │
+│  │ (Web App)    │                          │                    │  │
+│  └──────┬───────┘                          └──────────┬─────────┘  │
+└─────────┼──────────────────────────────────────────────┼───────────┘
+          │                                              │
+          └──────────────────┬───────────────────────────┘
+                             │
 ┌──────────────────────┼────────────────────────────────────┐
 │                 Services Layer                            │
 │  ┌───────────────┐  ┌──────────────┐  ┌────────────────┐│
@@ -74,58 +74,91 @@ This project implements an **MVP quiz builder** that automatically generates edu
 └────────────────────────────────────────────────────────────┘
 ```
 
-### Pipeline Flow (LangGraph-Ready)
+### Pipeline Flow (LangGraph StateGraph)
+
+**State Machine Implementation:**
 
 ```
-Input: Topic
-    │
-    ▼
-┌────────────────────┐
-│ RetrieveContext    │ ◄── Wikipedia API (with retry + cache)
-│ (RAG Step)         │
-└─────────┬──────────┘
-          │ context (5-sentence summary)
-          ▼
-┌────────────────────┐
-│ GenerateQuiz       │ ◄── LLM with Chain-of-Thought prompting
-│ (with context)     │
-└─────────┬──────────┘
-          │ quiz (Pydantic model)
-          ▼
-┌────────────────────┐
-│ ValidateQuiz       │
-│ (Schema Check)     │
-└─────────┬──────────┘
-          │
-      Valid? ─No─► Retry (max 3x) with error feedback
-          │
-         Yes
-          ▼
-┌────────────────────┐
-│ EvaluateAnswers    │ ◄── LLM-generated explanations
-│ (User submission)  │
-└─────────┬──────────┘
-          │
-          ▼
-     QuizResult
+                    ┌─────────────────────┐
+                    │   QuizState         │
+                    │  ─────────────────  │
+                    │  • topic            │
+                    │  • context          │
+                    │  • quiz             │
+                    │  • errors []        │
+                    │  • iterations       │
+                    │  • node_log []      │
+                    └──────────┬──────────┘
+                               │
+                          START│
+                               ▼
+                    ┌────────────────────┐
+                    │  research_node     │ ◄── Wikipedia RAG
+                    │  (Fetch context)   │     (5 sentences)
+                    └─────────┬──────────┘
+                              │
+                              ▼
+                    ┌────────────────────┐
+                    │  generator_node    │ ◄── LLM + CoT prompting
+                    │  (Create quiz)     │     + error feedback
+                    └─────────┬──────────┘
+                              │
+                              ▼
+                    ┌────────────────────┐
+                    │  validator_node    │
+                    │  (Check quality)   │
+                    └─────────┬──────────┘
+                              │
+                     ┌────────┴────────┐
+                     │  Conditional    │
+                     │  should_retry?  │
+                     └────────┬────────┘
+                              │
+              ┌───────────────┴────────────────┐
+              │                                │
+        errors &&                          no errors ||
+       iterations < 3                     iterations >= 3
+              │                                │
+              │                                │
+              ▼                                ▼
+    ┌─────────────────┐                      END
+    │  generator_node │                (Quiz ready)
+    │   (Retry)       │
+    └─────────────────┘
+              │
+              └─────────► validator_node
+                         (loop max 3x)
 ```
+
+**Node Responsibilities:**
+- `research_node`: Wikipedia retrieval with caching (optional, graceful degradation)
+- `generator_node`: LLM quiz generation with Chain-of-Thought + error feedback from retries
+- `validator_node`: Schema validation (5 questions, 4 options, explanations, factual alignment)
+- `should_retry`: Conditional edge routing based on errors and iteration count
+
+**Key Features:**
+- **Observability**: Each node logs to `node_log` for execution tracing
+- **Idempotent**: Nodes operate on immutable state for reproducibility
+- **Self-Correction**: Validation errors feed back to generator for up to 3 retries
+- **Graceful Degradation**: Wikipedia failures don't block the workflow
 
 ---
 
 ## 🛠️ Technical Stack
 
-| Component             | Technology                  | Justification                              |
-| --------------------- | --------------------------- | ------------------------------------------ |
-| **LLM**               | Anthropic Claude 3.5 Sonnet | Strong reasoning, native structured output |
-| **Fallback LLM**      | AWS Bedrock (Claude)        | Enterprise resilience, cost optimization   |
-| **Structured Output** | Pydantic + instructor       | Type-safe schema enforcement               |
-| **RAG**               | Wikipedia API + cachetools  | Factual grounding, cached for performance  |
-| **Retry Logic**       | tenacity                    | Exponential backoff for reliability        |
-| **Web Framework**     | FastAPI                     | Async, OpenAPI docs, Pydantic integration  |
-| **CLI**               | Typer + Rich                | Modern UX with colors/progress             |
-| **Database**          | SQLite + SQLModel           | Simple persistence, Pydantic-compatible    |
-| **Containerization**  | Docker + Compose            | Reproducible deployments                   |
-| **Testing**           | pytest                      | Golden dataset for LLM quality             |
+| Component             | Technology                  | Justification                               |
+| --------------------- | --------------------------- | ------------------------------------------- |
+| **LLM**               | Anthropic Claude 3.5 Sonnet | Strong reasoning, native structured output  |
+| **Fallback LLM**      | AWS Bedrock (Claude)        | Enterprise resilience, cost optimization    |
+| **Structured Output** | Pydantic + instructor       | Type-safe schema enforcement                |
+| **RAG**               | Wikipedia API + cachetools  | Factual grounding, cached for performance   |
+| **Orchestration**     | LangGraph                   | Stateful workflows with conditional routing |
+| **Retry Logic**       | tenacity                    | Exponential backoff for reliability         |
+| **Web Framework**     | FastAPI                     | Async, OpenAPI docs, Pydantic integration   |
+| **Web UI**            | Streamlit + Plotly          | Interactive dashboards, rapid development   |
+| **Database**          | SQLite + SQLModel           | Simple persistence, Pydantic-compatible     |
+| **Containerization**  | Docker + Compose            | Reproducible deployments                    |
+| **Testing**           | pytest                      | Golden dataset for LLM quality              |
 
 ---
 
@@ -159,8 +192,11 @@ cp .env.example .env
 # Initialize database
 python -c "from quiz_builder.database import init_db; init_db()"
 
-# Run CLI
-python -m quiz_builder.cli.main generate "Photosynthesis"
+# Run Streamlit UI
+streamlit run src/quiz_builder/ui/streamlit_app.py
+
+# Or test LangGraph workflow directly
+python -m quiz_builder.graph.test_workflow
 
 # Or run API server
 uvicorn quiz_builder.api.app:app --reload
@@ -176,9 +212,7 @@ cp .env.example .env
 # Start services
 docker-compose up -d
 
-# Run CLI in container
-docker-compose exec api python -m quiz_builder.cli.main generate "Neural Networks"
-
+# Access Streamlit UI at http://localhost:8501
 # API available at http://localhost:8000
 ```
 
@@ -226,56 +260,27 @@ streamlit run src/quiz_builder/ui/streamlit_app.py
 └─────────────────────────────────────────────────────────┘
 ```
 
-### CLI Interface
+### LangGraph Workflow (Direct)
 
 ```bash
-# Generate and take a quiz
-quiz-builder generate "Photosynthesis"
+# Test the LangGraph state machine directly
+python -m quiz_builder.graph.test_workflow
 
-# Disable RAG (faster, but may hallucinate)
-quiz-builder generate "Ancient Rome" --no-rag
-
-# Show provider info
-quiz-builder info
-
-# Test connectivity
-quiz-builder test
+# Output shows node execution log and state transitions:
+# 🔍 [RESEARCH NODE] Fetching context for 'Photosynthesis'...
+# ✓ [RESEARCH NODE] Retrieved context (450 chars)
+# 🤖 [GENERATOR NODE] Generating quiz for 'Photosynthesis' (iteration 0)...
+# ✓ [GENERATOR NODE] Generated quiz with 5 questions
+# 🔎 [VALIDATOR NODE] Validating quiz...
+# ✓ [VALIDATOR NODE] Quiz is valid!
+# ✓ [WORKFLOW] Quiz generation complete!
 ```
 
-**CLI Experience:**
-```
-Using Anthropic provider
-
-⠹ Generating quiz on 'Photosynthesis'...
-
-┌─ Quiz Generated ─────────────────────────────┐
-│ Photosynthesis                               │
-│ Difficulty: Medium                           │
-│ Questions: 5 multiple-choice                 │
-└──────────────────────────────────────────────┘
-
-Question 1 of 5
-
-What is the primary pigment responsible for capturing light energy?
-
-  A. Chlorophyll
-  B. Carotene
-  C. Xanthophyll
-  D. Anthocyanin
-
-Your answer: A
-
-...
-
-┌─ Results ────────────────────────────────────┐
-│ Score: 4/5 (80.0%)                           │
-└──────────────────────────────────────────────┘
-
-✓ Question 1
-Your answer: Chlorophyll
-Correct answer: Chlorophyll
-Chlorophyll is the green pigment that captures light energy...
-```
+**Key Features:**
+- Full observability with node-level logging
+- Automatic retry with error feedback (max 3 iterations)
+- State persistence across nodes for debugging
+- Graceful degradation when Wikipedia is unavailable
 
 ### REST API
 
@@ -382,7 +387,7 @@ The system automatically selects providers:
 2. **Bedrock** (if AWS credentials available)
 3. **Error** (if neither configured)
 
-Check active provider: `quiz-builder info`
+Check active provider in Streamlit sidebar or via API `/health` endpoint.
 
 ---
 
@@ -423,12 +428,17 @@ quiz-builder/
 │   │   ├── anthropic_provider.py
 │   │   ├── bedrock_provider.py
 │   │   └── factory.py       # Provider selection logic
+│   ├── graph/               # LangGraph workflow (NEW)
+│   │   ├── state.py         # QuizState TypedDict
+│   │   ├── nodes.py         # research/generator/validator nodes
+│   │   ├── workflow.py      # StateGraph definition
+│   │   └── test_workflow.py # Test script
 │   ├── services/            # Business logic
 │   │   ├── generator.py     # Quiz generation + CoT
 │   │   ├── evaluator.py     # Scoring + explanations
 │   │   ├── knowledge_bank.py  # Wikipedia RAG
-│   │   ├── pipeline.py      # Sequential pipeline
-│   │   └── steps.py         # Pipeline step implementations
+│   │   ├── pipeline.py      # Sequential pipeline (legacy)
+│   │   └── steps.py         # Pipeline step implementations (legacy)
 │   ├── utils/               # Utilities
 │   │   ├── prompts.py       # Chain-of-Thought prompts
 │   │   └── validation.py    # Self-correction logic
@@ -437,12 +447,10 @@ quiz-builder/
 │   ├── ui/                  # User interfaces
 │   │   ├── streamlit_app.py # Streamlit web UI (3 pages)
 │   │   └── views/           # UI components
-│   ├── api/                 # FastAPI application
-│   │   ├── app.py           # FastAPI app + middleware
-│   │   ├── routes.py        # API endpoints
-│   │   └── schemas.py       # Request/response models
-│   └── cli/                 # Command-line interface
-│       └── main.py          # Typer CLI
+│   └── api/                 # FastAPI application
+│       ├── app.py           # FastAPI app + middleware
+│       ├── routes.py        # API endpoints
+│       └── schemas.py       # Request/response models
 ├── tests/                   # Test suite
 │   ├── golden_dataset.json  # Validated test topics
 │   ├── test_providers.py
@@ -508,19 +516,36 @@ prompt = f"Generate quiz on {topic}\nContext: {context}"
 3. Retry with: "Previous attempt had errors: [details]. Fix them."
 4. Repeat up to 3 attempts
 
-### 5. Sequential Pipeline (LangGraph-Ready)
+### 5. LangGraph State Machine vs. Simple Chain
 
-**Why?** Prepare for future upgrade to LangGraph without refactoring.
+**Architectural Tradeoff: Why State Machine?**
 
-**Pattern:** Each step operates on shared state dict:
+We chose **LangGraph's StateGraph** over a simple LangChain sequential chain for several critical production requirements:
 
-```python
-state = {"topic": "Photosynthesis"}
-state = retrieve_context_step(state)  # adds "context"
-state = generate_quiz_step(state)     # adds "quiz"
-```
+**State Machine Advantages:**
+1. **Observable Retry Logic**: LangGraph's conditional edges allow transparent retry routing (validator → generator) with full state visibility. A simple chain would require manual exception handling and state tracking.
 
-**Migration:** Convert steps to LangGraph nodes with minimal changes.
+2. **Idempotent Nodes**: Each node (`research`, `generator`, `validator`) operates on immutable state, making debugging and testing trivial. Simple chains often mutate variables, leading to non-reproducible errors.
+
+3. **Graceful Degradation**: If Wikipedia RAG fails, the workflow continues without blocking. A chain would require complex try-catch pyramids to handle partial failures.
+
+4. **Audit Trail**: The `node_log` field automatically tracks execution path (e.g., `["research", "generator", "validator", "generator", "validator"]`), invaluable for debugging self-correction loops. Chains lack native execution tracing.
+
+5. **Future-Proof**: Adding parallel nodes (e.g., multi-source RAG), human-in-the-loop approvals, or A/B testing is trivial with StateGraph. Chains require complete refactoring.
+
+**Tradeoffs Accepted:**
+- **Complexity**: LangGraph requires understanding graph primitives vs. simple `.pipe()` chaining
+- **Overhead**: StateGraph adds ~50ms latency per node vs. direct function calls
+- **Dependencies**: Adds `langgraph` dependency (~20MB)
+
+**When to Use Chain Instead:**
+- Single LLM call with no retry logic (e.g., sentiment analysis)
+- Purely sequential steps with no conditional branching
+- Prototyping where observability isn't critical
+
+**Our Decision:** The self-correction loop (up to 3 retries with error feedback) and RAG fallback handling justify the state machine complexity. For this project, demonstrating production-grade error handling outweighs the simplicity of a chain.
+
+**Migration Path:** The existing `services/pipeline.py` maintains chain-like simplicity for backward compatibility. New features use LangGraph in `graph/` module.
 
 ### 6. Structured Output with instructor
 

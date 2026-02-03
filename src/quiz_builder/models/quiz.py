@@ -53,9 +53,11 @@ class Question(BaseModel):
         ...,
         description="The correct option label"
     )
-    explanation: str | None = Field(
-        default=None,
-        description="Explanation of why the answer is correct"
+    explanation: str = Field(
+        ...,
+        min_length=10,
+        max_length=500,
+        description="Explanation of why the answer is correct (pedagogical reasoning)"
     )
     
     @field_validator("options")
@@ -84,12 +86,13 @@ class Question(BaseModel):
 class Quiz(BaseModel):
     """A complete quiz with metadata and questions.
     
-    This is the primary schema enforced during LLM generation.
+    This is the primary schema enforced during LLM generation and
+    validated by the LangGraph validator_node.
     
     Attributes:
         topic: The quiz topic/subject
-        difficulty: Assessed difficulty level
-        questions: List of exactly 5 questions
+        difficulty: Assessed difficulty level (via Chain-of-Thought)
+        questions: List of exactly 5 questions with explanations
     """
     topic: str = Field(
         ..., 
