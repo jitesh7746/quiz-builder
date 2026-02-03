@@ -1,0 +1,32 @@
+[
+    {
+        "topic": "Photosynthesis",
+        "difficulty": "Medium",
+        "expected_question_count": 5,
+        "description": "Basic biology topic - should generate accurate questions about the process of photosynthesis"
+    },
+    {
+        "topic": "Neural Networks",
+        "difficulty": "Hard",
+        "expected_question_count": 5,
+        "description": "Advanced CS/ML topic - should test understanding of artificial neural networks"
+    },
+    {
+        "topic": "Ancient Rome",
+        "difficulty": "Medium",
+        "expected_question_count": 5,
+        "description": "History topic - should use Wikipedia RAG for factual accuracy"
+    },
+    {
+        "topic": "Python Programming",
+        "difficulty": "Medium",
+        "expected_question_count": 5,
+        "description": "Programming topic - should generate questions about Python syntax and concepts"
+    },
+    {
+        "topic": "Climate Change",
+        "difficulty": "Hard",
+        "expected_question_count": 5,
+        "description": "Science/Environment topic - should be fact-based using RAG"
+    }
+]

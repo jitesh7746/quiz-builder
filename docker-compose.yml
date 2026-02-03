@@ -1,0 +1,54 @@
+version: '3.8'
+
+services:
+  # FastAPI application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: quiz-builder-api
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount data directory for SQLite persistence
+      - ./data:/app/data
+      # Mount AWS credentials for Bedrock (development)
+      # WARNING: For production, use IAM roles instead
+      - ~/.aws:/home/appuser/.aws:ro
+    environment:
+      # LLM Provider Configuration
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - AWS_PROFILE=${AWS_PROFILE}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      # Application Configuration
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - quiz-network
+
+networks:
+  quiz-network:
+    driver: bridge
+
+# Docker Compose Usage:
+#
+# Start services:
+#   docker-compose up -d
+#
+# View logs:
+#   docker-compose logs -f api
+#
+# Stop services:
+#   docker-compose down
+#
+# Rebuild after code changes:
+#   docker-compose up -d --build
+#
+# Run CLI commands:
+#   docker-compose exec api python -m quiz_builder.cli.main generate "Photosynthesis"
