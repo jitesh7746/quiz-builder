@@ -480,9 +480,7 @@ quiz-builder/
 │   ├── services/            # Business logic
 │   │   ├── generator.py     # Quiz generation + CoT (sync + async)
 │   │   ├── evaluator.py     # Scoring + explanations
-│   │   ├── knowledge_bank.py  # Wikipedia RAG + OTel tracing
-│   │   ├── pipeline.py      # Sequential pipeline (legacy)
-│   │   └── steps.py         # Pipeline step implementations (legacy)
+│   │   └── knowledge_bank.py  # Wikipedia RAG + OTel tracing
 │   ├── utils/               # Utilities
 │   │   ├── prompts.py       # Chain-of-Thought prompts
 │   │   ├── validation.py    # Self-correction logic
@@ -593,7 +591,7 @@ We chose **LangGraph's StateGraph** over a simple LangChain sequential chain for
 
 **Our Decision:** The self-correction loop (up to 3 retries with error feedback) and RAG fallback handling justify the state machine complexity. For this project, demonstrating production-grade error handling outweighs the simplicity of a chain.
 
-**Migration Path:** The existing `services/pipeline.py` maintains chain-like simplicity for backward compatibility. New features use LangGraph in `graph/` module.
+**Implementation Status:** ✅ Fully migrated to LangGraph. The application uses `graph/workflow.py` for all quiz generation with full state machine benefits.
 
 ### 6. Observability & Production Readiness
 
@@ -731,7 +729,8 @@ quiz: Quiz = client.messages.create(
 
 ### Immediate (Post-MVP)
 
-- [ ] **LangGraph Migration**: Upgrade pipeline to LangGraph for visual debugging
+- [ ] **LangSmith Integration**: Add LangSmith for graph-level observability and debugging
+- [ ] **Mermaid Export**: Enable dynamic graph visualization from workflow code
 - [ ] **Persistent Cache**: Move Wikipedia cache to SQLite for warm restarts
 - [ ] **Auth**: Add API key authentication for production
 - [ ] **Rate Limiting**: Implement per-user rate limits
