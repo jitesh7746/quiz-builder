@@ -156,7 +156,7 @@ This project implements an **MVP quiz builder** that automatically generates edu
 
 | Component             | Technology                  | Justification                               |
 | --------------------- | --------------------------- | ------------------------------------------- |
-| **LLM**               | Anthropic Claude 3.5 Sonnet | Strong reasoning, native structured output  |
+| **LLM**               | Anthropic Claude 4.5 Sonnet | Strong reasoning, native structured output  |
 | **Fallback LLM**      | AWS Bedrock (Claude)        | Enterprise resilience, cost optimization    |
 | **Structured Output** | Pydantic + instructor       | Type-safe schema enforcement                |
 | **RAG**               | Wikipedia API + cachetools  | Factual grounding, cached for performance   |
